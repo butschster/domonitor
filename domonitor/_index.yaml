@@ -1,0 +1,241 @@
+version: "1.0"
+namespace: app.domonitor
+
+entries:
+  # Security policy for store access
+  - name: store_access_policy
+    kind: security.policy
+    policy:
+      actions:
+        - store.get
+        - store.key.get
+        - store.key.set
+      resources:
+        - app:state_store
+      effect: allow
+
+  # ============================================================
+  # INFRASTRUCTURE
+  # ============================================================
+  # app.domonitor:do_api_token
+  - name: do_api_token
+    kind: env.variable
+    meta:
+      comment: DigitalOcean API token
+      private: true
+    readonly: true
+    storage: app:env_router
+    variable: DO_API_TOKEN
+
+  # app.domonitor:do_cost_threshold
+  - name: do_cost_threshold
+    kind: env.variable
+    meta:
+      comment: Cost alert threshold
+      private: true
+    readonly: true
+    storage: app:env_router
+    variable: DO_COST_THRESHOLD
+
+  # ============================================================
+  # HTTP API
+  # ============================================================
+
+  # API Router
+  # app.domonitor:api
+  - name: api
+    kind: http.router
+    meta:
+      server: app:gateway
+    prefix: /api/v1/domonitor
+    middleware:
+      - cors
+
+  # Handler function for getting current costs
+  # app.domonitor:get_current_costs
+  - name: get_current_costs
+    kind: function.lua
+    source: file://handlers/costs.lua
+    method: handler
+    modules:
+      - http
+      - json
+      - logger
+      - store
+
+  # Endpoint: GET /api/v1/domonitor/costs/current
+  # app.domonitor:endpoint_current_costs
+  - name: endpoint_current_costs
+    kind: http.endpoint
+    meta:
+      router: app.domonitor:api
+    method: GET
+    path: /costs/current
+    func: app.domonitor:get_current_costs
+
+  # ============================================================
+  # SDK FUNCTIONS (Stage 2)
+  # ============================================================
+
+  # app.domonitor:fetch_droplets
+  - name: fetch_droplets
+    kind: function.lua
+    source: file://sdk/digitalocean.lua
+    method: fetch_droplets
+    modules:
+      - http_client
+      - json
+      - env
+
+  # app.domonitor:fetch_droplet
+  - name: fetch_droplet
+    kind: function.lua
+    source: file://sdk/digitalocean.lua
+    method: fetch_droplet
+    modules:
+      - http_client
+      - json
+      - env
+
+  # ============================================================
+  # CALCULATION FUNCTIONS (Stage 3)
+  # ============================================================
+
+  # app.domonitor:calculate_monthly_cost
+  - name: calculate_monthly_cost
+    kind: function.lua
+    source: file://calc/costs.lua
+    method: calculate_monthly_cost
+
+  # app.domonitor:calculate_daily_cost
+  - name: calculate_daily_cost
+    kind: function.lua
+    source: file://calc/costs.lua
+    method: calculate_daily_cost
+
+  # ============================================================
+  # ACTOR PROCESSES (Stage 4-5)
+  # ============================================================
+
+  # Poller - periodic API polling (5 min intervals)
+  # app.domonitor:poller
+  - name: poller
+    kind: process.lua
+    source: file://actors/poller.lua
+    method: main
+    modules:
+      - funcs
+      - time
+      - logger
+      - env
+
+  # Calculator - stateless cost computation
+  # app.domonitor:calculator
+  - name: calculator
+    kind: process.lua
+    source: file://actors/calculator.lua
+    method: main
+    modules:
+      - funcs
+      - logger
+      - time
+
+  # Persister - database + store writes
+  # app.domonitor:persister
+  - name: persister
+    kind: process.lua
+    source: file://actors/persister.lua
+    method: main
+    modules:
+      - sql
+      - store
+      - logger
+      - json
+
+  # Alerter - threshold-based notifications
+  # app.domonitor:alerter
+  - name: alerter
+    kind: process.lua
+    source: file://actors/alerter.lua
+    method: main
+    modules:
+      - store
+      - http_client
+      - json
+      - logger
+      - time
+      - env
+
+  # Supervisor - manages actor lifecycle
+  # app.domonitor:supervisor
+  - name: supervisor
+    kind: process.lua
+    source: file://actors/supervisor.lua
+    method: main
+    modules:
+      - logger
+      - time
+
+  # ============================================================
+  # SERVICES (Stage 4-5)
+  # ============================================================
+
+  # Persister service - starts first (no dependencies on other actors
+  # app.domonitor:persister_service
+  - name: persister_service
+    kind: process.service
+    process: app.domonitor:persister
+    host: app:processes
+    lifecycle:
+      auto_start: false  # Enable when ready to run
+      restart:
+        max_attempts: 5
+        delay: 2s
+      depends_on:
+        - app:db
+        - app:state_store
+
+  # Calculator service - depends on persister
+  # app.domonitor:calculator_service
+  - name: calculator_service
+    kind: process.service
+    process: app.domonitor:calculator
+    host: app:processes
+    lifecycle:
+      auto_start: false  # Enable when ready to run
+      restart:
+        max_attempts: 5
+        delay: 2s
+      depends_on:
+        - app.domonitor:persister_service
+
+  # Poller service - depends on calculator and persister
+  # app.domonitor:poller_service
+  - name: poller_service
+    kind: process.service
+    process: app.domonitor:poller
+    host: app:processes
+    lifecycle:
+      auto_start: false  # Enable when ready to run
+      restart:
+        max_attempts: 5
+        delay: 2s
+      depends_on:
+        - app.domonitor:calculator_service
+        - app.domonitor:persister_service
+
+  # Supervisor service - manages all actors (Stage 5)
+  # app.domonitor:supervisor_service
+  - name: supervisor_service
+    kind: process.service
+    process: app.domonitor:supervisor
+    host: app:processes
+    lifecycle:
+      auto_start: true  # Enable for production
+      restart:
+        max_attempts: -1
+        delay: 5s
+      depends_on:
+        - app:db
+        - app:state_store
+        - app:processes

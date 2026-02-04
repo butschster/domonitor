@@ -1,0 +1,11 @@
+version: "1.0"
+namespace: app.domonitor.migrations
+
+entries:
+  - name: create_cost_history
+    kind: process.lua
+    source: file://001_create_cost_history.lua
+    method: main
+    modules:
+      - sql
+      - logger

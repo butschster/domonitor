@@ -1,0 +1,79 @@
+version: "1.0"
+namespace: app
+
+entries:
+  - name: definition
+    kind: ns.definition
+    readme: file://README.md
+    meta:
+      title: DigitalOcean Droplet Cost Monitor
+      description: A fault-tolerant cost monitoring system for DigitalOcean droplets using actor model.
+
+  # ============================================================
+  # ENVIRONMENT CONFIGURATION
+  # ============================================================
+
+  # File-based environment variables (.env file)
+  # app:env
+  - name: env
+    kind: env.storage.file
+    meta:
+      comment: Environment variables from .env file
+    file_path: ".env"
+    auto_create: true
+    writable: true
+    lifecycle:
+      auto_start: true
+
+  # Environment router - file takes priority over OS
+  - name: env_router
+    kind: env.storage.router
+    storages:
+      - app:env
+
+  # Encryption key for bootloader
+  # app:encryption_key
+  - name: encryption_key
+    kind: env.variable
+    storage: app:env
+    variable: ENCRYPTION_KEY
+
+  # SQLite database
+  # app:db
+  - name: db
+    kind: db.sql.sqlite
+    file: ":memory:"
+    pool:
+      max_open: 5
+      max_idle: 2
+      max_lifetime: "1h"
+    lifecycle:
+      auto_start: true
+
+  # Memory store for runtime state and cooldown tracking
+  # app.domonitor:state_store
+  - name: state_store
+    kind: store.memory
+    max_size: 1000
+    cleanup_interval: "10m"
+    lifecycle:
+      auto_start: true
+
+  # ============================================================
+  # HTTP SERVER
+  # ============================================================
+
+  # Process execution host
+  # app:processes
+  - name: processes
+    kind: process.host
+    lifecycle:
+      auto_start: true
+
+  # Main HTTP gateway
+  # app:gateway
+  - name: gateway
+    kind: http.service
+    addr: ":8090"
+    lifecycle:
+      auto_start: true

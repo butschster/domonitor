@@ -1,0 +1,6 @@
+organization: butschster
+module: domonitor
+description: A fault-tolerant cost monitoring system for DigitalOcean droplets using actor model.
+license: MIT
+keywords:
+  - terminal
